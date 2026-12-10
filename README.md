@@ -19,6 +19,8 @@ To share during the walkthrough, install Cloudflare's `cloudflared`, put it on P
 
 For a public demo, run a separate clean checkout with `SCREENER_DEMO=1` on a different port. This mode exposes the screener and report preview, uses local Ollama and the bundled sample dataset, and disables provider settings, Gmail delivery, and remote tracing. Keep any live operator reports and credentials in the private checkout.
 
+For Streamlit Community Cloud, deploy `streamlit_demo.py` from this repository. The hosted app opens a verified synthetic sample without a model credential. To enable live screening, set either `SCREENER_HOSTED_GEMINI_API_KEY` and `SCREENER_HOSTED_GEMINI_MODEL`, or `SCREENER_HOSTED_GROQ_API_KEY` and `SCREENER_HOSTED_GROQ_MODEL` in the hosted app's Secrets. The hosted app keeps Gmail delivery, remote tracing, and operator settings disabled.
+
 ## Architecture
 
 Open **Settings → Local dataset** to upload or replace the active JSON, remove it from new runs, or restore the bundled dataset. Uploads use the bundled schema and accept up to 40 unique records and 2 MB per file. Saved reports retain the source text used in their original runs.
