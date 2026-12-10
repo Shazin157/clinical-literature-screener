@@ -72,17 +72,3 @@ The live regression repeated “In adults with type 2 diabetes, what do randomis
 ASCEND enrolled 15,480 adults with diabetes. The full paper reports that approximately 94% had type 2 diabetes. The application screened the public abstract and did not use a verified type 2–specific cardiovascular result for the synthesis. [PubMed record](https://pubmed.ncbi.nlm.nih.gov/30146931/) · [Full trial publication](https://www.nejm.org/doi/full/10.1056/NEJMoa1804988)
 
 The regression, JSON report, and offline HTML preview made no Gmail calls.
-
-## Walkthrough plan (8 minutes)
-
-| Time | Show and explain |
-| --- | --- |
-| 0:00–0:45 | State the research question and assessment inclusion rules. Show where the synthetic records are identified. |
-| 0:45–2:00 | Follow one live PubMed result and one local RAG result through retrieval. Show the source text, stable IDs and citation links. |
-| 2:00–3:15 | Explain one include, one exclude and one needs-review decision. Show how the synthesis uses the included rows for its own source. |
-| 3:15–4:30 | Open a weak-draft run and show the Critic finding, revision and stopping rule. Explain the prompt contracts and where the orchestrator enforces branching. |
-| 4:30–5:45 | Show the review preview, approval record and single real self-delivery. Show the rejection test’s zero send calls and explain how an uncertain send is recorded. |
-| 5:45–7:00 | Walk through a failure trace and the evidence behind one observed lesson. Show the test that confirms the improvement made in response. |
-| 7:00–8:00 | Discuss one orchestration alternative, the main limitations and the use of AI coding assistance. |
-
-For the failure discussion, record what was observed, the cause identified, the change made and the result of rerunning the check. Use a verified failure from the evaluation. For the alternative, compare the chosen coordinator with a graph framework and say when graph-managed transitions would earn their setup cost.
