@@ -1,0 +1,11 @@
+streamlit>=1.42,<2
+pydantic>=2.9,<3
+scikit-learn>=1.5,<2
+requests>=2.32,<3
+beautifulsoup4>=4.12,<5
+python-dotenv>=1,<2
+google-auth>=2.36,<3
+google-auth-oauthlib>=1.2,<2
+opik>=1.5,<3
+pytest>=8,<10
+
