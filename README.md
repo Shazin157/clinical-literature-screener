@@ -4,7 +4,7 @@ A laptop-hosted Streamlit application for protocol-based literature screening. I
 
 ## Setup on Windows
 
-Use Python 3.12 or later. The current laptop was tested with Python 3.14 and the installed Ollama model `qwen3.5:4b`.
+Use Python 3.12 or later. My current laptop was tested with Python 3.14 and the installed Ollama model `qwen3.5:4b`.
 
 ```powershell
 python -m venv .venv
@@ -18,8 +18,6 @@ Open [the local Streamlit app](http://localhost:8501). Ollama must be running fo
 To share during the walkthrough, install Cloudflare's `cloudflared`, put it on PATH, and run `.\start.ps1 -Share`. Read the temporary address from `runtime/tunnel.log`. Keep the laptop, Streamlit, and tunnel online. Share the URL only with the reviewer. Email approval controls require a local session or operator access.
 
 For a public demo, run a separate clean checkout with `SCREENER_DEMO=1` on a different port. This mode exposes the screener and report preview, uses local Ollama and the bundled sample dataset, and disables provider settings, Gmail delivery, and remote tracing. Keep any live operator reports and credentials in the private checkout.
-
-For Streamlit Community Cloud, deploy `streamlit_demo.py` from this repository. The hosted app opens a verified synthetic sample without a model credential. To enable live screening, set either `SCREENER_HOSTED_GEMINI_API_KEY` and `SCREENER_HOSTED_GEMINI_MODEL`, or `SCREENER_HOSTED_GROQ_API_KEY` and `SCREENER_HOSTED_GROQ_MODEL` in the hosted app's Secrets. The hosted app keeps Gmail delivery, remote tracing, and operator settings disabled.
 
 ## Architecture
 
@@ -42,8 +40,7 @@ For a public search, **Suggest PubMed query** uses the selected model to propose
 | Observability | Local JSONL records stage durations, attempts, token counts when available, model identity and delivery state. Add your Opik workspace and API key in Settings to send sanitized spans to Opik. |
 
 ## Screening rules
-
-The demonstration applies the assignment rules to metformin and clinical cardiovascular outcomes in adults with type 2 diabetes.
+Example: "The demonstration applies the assignment rules to metformin and clinical cardiovascular outcomes in adults with type 2 diabetes."
 
 - **Include** human randomised trials published from 2015 onward with a reported total greater than 50 and a matching population, intervention, and outcome.
 - **Exclude** records with any definite failed criterion. Cite the reason even if other criteria are unclear.
@@ -84,7 +81,4 @@ Use **Settings** in the Streamlit sidebar for Gemini, Groq, PubMed, and Tavily. 
 
 The verification command writes cited reports in `runtime/reports` and trace metadata in `runtime/traces`. Approval, rejection, and duplicate prevention can be checked with the mock transport in the test suite. The live Gmail send requires your OAuth consent and explicit approval of a specific report. [Evaluation and walkthrough](docs/EVALUATION.md)
 
-After connecting Opik, use `.\.venv\Scripts\python.exe -m screener.export_traces RUN_ID [RUN_ID ...]` to replay the stages and original timings of saved local runs. The command reads the spans back from Opik and writes the redacted exports to `runtime/opik`.
-
-OpenAI Codex assisted with implementation, tests, and documentation.
-
+To See the logs of the agents.you can use Opik and After connecting Opik, use `.\.venv\Scripts\python.exe -m screener.export_traces RUN_ID [RUN_ID ...]` to replay the stages and original timings of saved local runs. The command reads the spans back from Opik and writes the redacted exports to `runtime/opik`.
