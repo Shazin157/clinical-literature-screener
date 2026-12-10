@@ -22,7 +22,6 @@ from screener.workflow import Report, draft, question_route, validate_scope_term
 
 load_dotenv(ROOT/".env")
 DEMO = os.getenv("SCREENER_DEMO") == "1"
-HOSTED_DEMO = DEMO and os.getenv("SCREENER_HOSTED_DEMO") == "1"
 st.set_page_config(page_title="Clinical Literature Screener",page_icon="📖",layout="wide")
 st.html(ROOT/".streamlit"/"theme.css")
 ledger=Ledger()
@@ -286,11 +285,6 @@ def pubmed_suggestion(question,scope,recent,provider,model_name,*,enabled):
         return edited if use else None,True
 
 
-def cloud_model_providers():
-    return [provider for provider in ("Gemini","Groq")
-            if configured(provider.upper()+"_API_KEY") and configured(provider.upper()+"_MODEL")]
-
-
 def builder():
     st.title("Clinical literature screener")
     st.write("Screen studies against a research question, inspect the cited evidence, and review the report before delivery.")
@@ -298,8 +292,7 @@ def builder():
         st.caption("Public demo. Use the sample dataset or search public literature. Email delivery is disabled.")
     with st.sidebar:
         st.header("Run settings")
-        providers=cloud_model_providers() if HOSTED_DEMO else (
-            ["Ollama"]+[p for p in ("Gemini","Groq") if configured(p.upper()+"_API_KEY")])
+        providers=["Ollama"]+[p for p in ("Gemini","Groq") if configured(p.upper()+"_API_KEY")]
         provider=st.selectbox("Model provider",providers)
         if provider=="Ollama":
             preferred=os.getenv("OLLAMA_MODEL","qwen3:4b-instruct")
@@ -429,16 +422,6 @@ def show_evidence(report):
             if "Exclude" in chosen and (excluded:=report.exclusions(origin)):
                 st.subheader("Excluded studies")
                 st.dataframe(excluded,hide_index=True,width="stretch")
-
-
-def show_hosted_sample():
-    report=Report.model_validate_json((ROOT/"data"/"synthetic_demo_report.json").read_text(encoding="utf-8"))
-    st.title("Clinical literature screener")
-    st.info("Explore a completed screening of the bundled fictional dataset. Live screening requires a cloud model configured by the site owner.")
-    st.subheader("Evidence review")
-    st.write(report.question)
-    show_evidence(report)
-    st.download_button("Download sample report",report.plain(),file_name="synthetic-demo-report.txt")
 
 
 def email_content_editor(report, review_id, saved):
@@ -598,8 +581,6 @@ else:
                 st.warning("This report link is unavailable.")
                 if st.button("Start a new screening"):
                     reset()
-        elif HOSTED_DEMO and not cloud_model_providers():
-            show_hosted_sample()
         else:
             builder()
 

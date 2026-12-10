@@ -16,7 +16,6 @@ FIELDS = frozenset({
     "OPIK_API_KEY", "OPIK_WORKSPACE",
     "LOCAL_DATASET",
 })
-HOSTED_MODEL_SETTINGS = ("GEMINI_API_KEY","GEMINI_MODEL","GROQ_API_KEY","GROQ_MODEL")
 
 
 def is_local_request(headers):
@@ -32,8 +31,6 @@ def is_local_request(headers):
 
 def configured(name, default=""):
     if os.getenv("SCREENER_DEMO") == "1" and name in FIELDS:
-        if os.getenv("SCREENER_HOSTED_DEMO")=="1" and name in HOSTED_MODEL_SETTINGS:
-            return os.getenv(f"SCREENER_HOSTED_{name}",default)
         return default
     path = RUNTIME / "settings.sqlite3"
     if name in FIELDS and path.is_file():
