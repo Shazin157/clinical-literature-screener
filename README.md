@@ -15,10 +15,6 @@ Copy-Item .env.example .env
 
 Open [the local Streamlit app](http://localhost:8501). Ollama must be running for local inference. The default configuration names `qwen3:4b-instruct`. If it is absent, the picker prefers the installed `qwen3.5:4b` and lists other installed local models. Set `GEMINI_API_KEY` and `GEMINI_MODEL`, or `GROQ_API_KEY` and `GROQ_MODEL`, in the local `.env` to enable the corresponding provider. Each run uses the selected provider throughout. Cloud inference transmits the question and relevant study evidence to the selected provider.
 
-To share during the walkthrough, install Cloudflare's `cloudflared`, put it on PATH, and run `.\start.ps1 -Share`. Read the temporary address from `runtime/tunnel.log`. Keep the laptop, Streamlit, and tunnel online. Share the URL only with the reviewer. Email approval controls require a local session or operator access.
-
-For a public demo, run a separate clean checkout with `SCREENER_DEMO=1` on a different port. This mode exposes the screener and report preview, uses local Ollama and the bundled sample dataset, and disables provider settings, Gmail delivery, and remote tracing. Keep any live operator reports and credentials in the private checkout.
-
 ## Architecture
 
 Open **Settings → Local dataset** to upload or replace the active JSON, remove it from new runs, or restore the bundled dataset. Uploads use the bundled schema and accept up to 40 unique records and 2 MB per file. Saved reports retain the source text used in their original runs.
