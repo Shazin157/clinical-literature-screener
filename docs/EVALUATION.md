@@ -2,7 +2,7 @@
 
 Run references identify local evidence in `runtime/reports` and `runtime/traces`. Inbox confirmation and remote trace capture have separate completion criteria.
 
-## Scenarios
+## Scenario
 
 | Scenario | Expected behaviour | Actual result | Lesson learned |
 | --- | --- | --- | --- |
