@@ -15,9 +15,6 @@ Copy-Item .env.example .env
 
 Open [the local Streamlit app](http://localhost:8501). Ollama must be running for local inference. The default configuration names `qwen3:4b-instruct`. If it is absent, the picker prefers the installed `qwen3.5:4b` and lists other installed local models. Set `GEMINI_API_KEY` and `GEMINI_MODEL`, or `GROQ_API_KEY` and `GROQ_MODEL`, in the local `.env` to enable the corresponding provider. Each run uses the selected provider throughout. Cloud inference transmits the question and relevant study evidence to the selected provider.
 
-## Share a live demo
-
-Install Cloudflare's `cloudflared` and put it on PATH. With port 8501 free, run `.\start.ps1 -Share` and share the temporary HTTPS link from `runtime/tunnel.log`. Keep the laptop, app, and tunnel running for the presentation. Settings and email approval require operator access.
 
 ## Architecture
 
@@ -64,7 +61,7 @@ A Python coordinator makes the retrieval fallbacks, bounded Critic revision, and
 
 The original five-year metformin run screened three of 837 broad PubMed matches. After adding the randomised trial publication-type filter, checking type and year before eligibility, and raising the default cap to 50, a repeat run screened 50 of 59 indexed PubMed candidates. The repeat found zero confirmed eligible records under the assessment rules. [Evaluation results and run IDs](docs/EVALUATION.md#failure-investigated)
 
-An aspirin run exposed a population term missing from the reviewed query and a cardiovascular outcome narrowed to myocardial infarction. The corrected live query preserved diabetes and cardiovascular composites. It retrieved ASCEND in the first eight PubMed results. The abstract supported aspirin versus placebo and the cardiovascular endpoint. It left the type 2–specific result unconfirmed, so the study remained in Needs review with the population reason. [Aspirin regression and run IDs](docs/EVALUATION.md#aspirin-search-regression)
+An aspirin run exposed a population term missing from the reviewed query and a cardiovascular outcome narrowed to myocardial infarction. The corrected live query preserved diabetes and cardiovascular composites. It retrieved ASCEND in the first eight PubMed results. The abstract supported aspirin versus placebo and the cardiovascular endpoint. It left the type 2–specific result unconfirmed, so the study remained in Needs review with the population reason.
 
 ## Gmail setup
 
@@ -86,5 +83,3 @@ Use **Settings** in the Streamlit sidebar for Gemini, Groq, PubMed, and Tavily. 
 The verification command writes cited reports in `runtime/reports` and trace metadata in `runtime/traces`. Approval, rejection, and duplicate prevention can be checked with the mock transport in the test suite. The live Gmail send requires your OAuth consent and explicit approval of a specific report. [Evaluation and walkthrough](docs/EVALUATION.md)
 
 To See the logs of the agents.you can use Opik and After connecting Opik, use `.\.venv\Scripts\python.exe -m screener.export_traces RUN_ID [RUN_ID ...]` to replay the stages and original timings of saved local runs. The command reads the spans back from Opik and writes the redacted exports to `runtime/opik`.
-
-OpenAI Codex assisted with implementation, tests, and documentation.
