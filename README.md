@@ -1,6 +1,6 @@
 # Clinical Trial Literature Screener
 
-A laptop-hosted Streamlit application for protocol-based literature screening. It retrieves PubMed records and local abstracts, shows cited screening decisions, drafts a synthesis, and checks the report before human approval and Gmail delivery. The supplied synthetic abstracts are fictional training fixtures.
+A self-hosted Streamlit application for protocol-based literature screening. It retrieves PubMed records and local abstracts, shows cited screening decisions, drafts a synthesis, and checks the report before human approval and Gmail delivery. The supplied synthetic abstracts are fictional training fixtures.
 
 ## Setup on Windows
 
@@ -37,7 +37,6 @@ For a public search, **Suggest PubMed query** uses the selected model to propose
 | Stage | Behaviour |
 | --- | --- |
 | Retrieval | PubMed ESearch requests the randomized controlled trial publication type and date window and receives the first 70% of the shared budget. With a limit of 50, the normal allocation is 35 PubMed, 10 Europe PMC, and up to 5 Tavily. When there is room left, the next source runs if fewer than two eligible abstracts report a comparison for the requested outcome or no eligible abstract reports a numerical comparison. This routing check leaves screening decisions unchanged. Unused candidate slots can pass to later sources, with up to 10 Tavily results per run. Turn on **Web search** to run Tavily with remaining capacity even when the earlier sources supplied enough evidence. The limit counts candidates before deduplication and screening. Records are deduplicated by PMID, DOI, or URL. |
-| Local retrieval | TF-IDF ranks all eight assessment records by relevance so the demonstration also covers every exclusion and needs-review case. |
 | Eligibility | The agent extracts facts from cited source sentences. The Python coordinator applies the screening rules to each record. |
 | Synthesis and critique | The source sections are kept distinct. Only included findings enter the synthesis. Sentence IDs resolve to verbatim excerpts. Code checks citations and numeric support. The model checks semantic and interpretive errors. A failed Critic check allows one targeted revision per round and blocks approval if issues persist. |
 | Human review | Inspect the recipient, subject, full report and version digest in Streamlit. Approve, reject, or request one revised version. Any revision requires fresh approval. |
