@@ -5,11 +5,12 @@ from xml.etree.ElementTree import ParseError
 from typing import Callable
 
 from pydantic import BaseModel, Field, ValidationError
-from .agents import Decision, Summary, critique, outcome_result_strength, screen, summarize
+from .agents import Decision, Summary, assessment_summary, critique, outcome_result_strength, screen, summarize
 from .core import CARDIOVASCULAR_EVENTS, DEFAULT, Failure, Scope, Source, validate_question
 from .email_format import EmailContent
 from .providers import ModelUnavailable
-from .retrieval import europe_pmc, pubmed, search_dates, synthetic, web_search
+from .retrieval import (europe_pmc, publication_in_window, pubmed, requested_publication_window,
+                        search_dates, synthetic, web_search)
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,8 @@ class Report(BaseModel):
     problems: list[str] = Field(default_factory=list)
     history: list[str] = Field(default_factory=list)
     public_limit: int | None = None
+    public_recent: bool | None = None
+    public_window: tuple[date,date] | None = None
 
     @property
     def public_candidates_checked(self):
@@ -86,6 +89,34 @@ class Report(BaseModel):
             return f"Public candidates checked: {self.public_candidates_checked} of {self.public_limit} allowed."
         return None
 
+    @property
+    def public_search_date_note(self):
+        for source in self.sources:
+            if source.name not in {"PubMed","Europe PMC"}:
+                continue
+            window = source.publication_window
+            if window is None:
+                # Older reports retained the exact dates in the query text.
+                match = re.search(r'"(\d{4}/\d{2}/\d{2})"\[dp\] : "(\d{4}/\d{2}/\d{2})"\[dp\]|'
+                                  r'FIRST_PDATE:\[(\d{4}-\d{2}-\d{2}) TO (\d{4}-\d{2}-\d{2})\]',source.note)
+                if match:
+                    try:
+                        window = tuple(date.fromisoformat(value.replace("/","-")) for value in match.groups() if value)
+                    except ValueError:
+                        continue
+            if window:
+                start,end = window
+                searched_on = source.searched_on or date.fromisoformat(self.date)
+                label = "Recent (last five years)" if window==search_dates(True,searched_on) else "Publication window"
+                return f"Search date {searched_on:%d %b %Y} · {label} {start:%d %b %Y} to {end:%d %b %Y}, inclusive"
+        if self.public_window is not None or self.public_recent is not None:
+            searched_on = date.fromisoformat(self.date)
+            window = self.public_window or search_dates(self.public_recent,searched_on)
+            start,end = window
+            label = "recent (last five years)" if window==search_dates(True,searched_on) else "publication window"
+            return f"Search attempted {searched_on:%d %b %Y} · Requested {label} {start:%d %b %Y} to {end:%d %b %Y}, inclusive"
+        return f"Search date {self.date} · Publication window unavailable in this saved run"
+
     def evidence_table(self, origin):
         from .agents import passage
         records=[]
@@ -95,7 +126,8 @@ class Report(BaseModel):
                 continue
             evidence=r.abstract
             result=passage(evidence,r"(?:events? (?:occurred|in|with|were reported)|composite outcome occurred|reported .{0,20}events|hazard ratio)")
-            records.append({"ID":r.id,"Source":r.via,"Study":r.title,"Year":r.year,"Total":row.total,"Decision":row.verdict,
+            records.append({"ID":r.id,"Source":r.via,"Study":r.title,"Year":r.year,"Publication date":r.publication_label,
+                            "Total":row.total,"Decision":row.verdict,
                             "Population":row.facts["population"].quote or "Unreported",
                             "Comparison":row.facts["treatment"].quote or "Unreported",
                             "Endpoint":row.facts["outcome"].quote or "Unreported",
@@ -105,9 +137,12 @@ class Report(BaseModel):
         return records
 
     def exclusions(self, origin):
-        return [{"ID":row.record.id,"Study":row.record.title,"Failed rule":
+        return [{"ID":row.record.id,"Study":row.record.title,"Year":str(row.record.year or "Unreported"),"Failed rule":
                  " / ".join(f"{key.capitalize()} — {fact.reason}" for key,fact in row.facts.items()
-                            if fact.state=="fail")}
+                            if fact.state=="fail"),
+                 "Source excerpt":" / ".join(dict.fromkeys(fact.quote for fact in row.facts.values()
+                                                           if fact.state=="fail" and fact.quote)),
+                 "Citation":row.record.url,"Publication date":row.record.publication_label}
                 for row in self.rows if row.record.origin==origin and row.verdict=="Exclude"]
 
     def no_summary(self, origin):
@@ -120,6 +155,30 @@ class Report(BaseModel):
         if any(row.record.origin==origin and row.verdict=="Needs review" for row in self.rows):
             return "No retrieved study was confirmed eligible. See the records needing review for missing evidence."
         return "No retrieved record met all inclusion criteria."
+
+    def overall_takeaway(self, origin):
+        summary=self.summaries[origin]
+        rows=[row for row in self.rows if row.record.origin==origin]
+        included=[row for row in rows if row.verdict=="Include"]
+        if rows and re.match(r'^[\s"“]*(?:which|what)\b.*\b(?:qualif(?:y|ies)|meet\b.*\bcriteria)\b',self.question,re.I):
+            counts=[f"{count} {('needs review' if count==1 and verdict=='Needs review' else label)}"
+                    for verdict,label in (("Include","included"),("Exclude","excluded"),
+                    ("Needs review","need review"),("Screening incomplete","screening incomplete"))
+                    if (count:=sum(row.verdict==verdict for row in rows))]
+            eligible=[row.record.id for row in included]
+            return "Screening decisions: "+", ".join(counts)+".",eligible
+        if self.cleared and summary.overall:
+            return summary.overall,summary.record_ids
+        if origin=="Synthetic" and self.scope==DEFAULT and (verified:=assessment_summary(included)):
+            return verified.overall,verified.record_ids
+        if self.cleared and len(included)==1 and len(summary.claims)==1:
+            claim=summary.claims[0]
+            return claim.statement,[claim.record_id]
+        if not included:
+            return self.no_summary(origin),[]
+        count=len(included)
+        description="One study qualified." if count==1 else f"{count} studies qualified."
+        return description+" An overall interpretation of the findings could not be verified.",[]
 
     @property
     def cleared(self):
@@ -145,8 +204,10 @@ class Report(BaseModel):
                 continue
             lines+=["",origin.upper()+" EVIDENCE"]
             if selected.summary:
-                lines.append("Plain-language synthesis")
-                lines += [f"{c.statement} [{c.record_id}]" for c in summary.claims] or [self.no_summary(origin)]
+                takeaway,ids=self.overall_takeaway(origin)
+                lines.extend(["Overall summary",takeaway+(f" [{', '.join(ids)}]" if ids else "")])
+                if summary.claims:
+                    lines.extend(["","Individual study findings",*[f"{c.statement} [{c.record_id}]" for c in summary.claims]])
             detailed=[row for row in rows if row.verdict!="Exclude"]
             table=[item for item in self.evidence_table(origin) if item["Decision"] in selected.decisions and item["Decision"]!="Exclude"]
             if table:
@@ -155,8 +216,9 @@ class Report(BaseModel):
                 lines+=[" | ".join(str(item[key]) if item[key] is not None else "Unreported" for key in columns) for item in table]
             excluded=self.exclusions(origin) if "Exclude" in selected.decisions else []
             if excluded:
-                lines+=["","Excluded studies","ID | Study | Failed rule",
-                        *(" | ".join(item.values()) for item in excluded)]
+                columns=("ID","Study","Year","Failed rule","Source excerpt","Citation")
+                lines+=["","Excluded studies"," | ".join(columns),
+                        *(" | ".join(item[column] for column in columns) for item in excluded)]
             if detailed:
                 lines+=["","Screening evidence and citations"]
             for row in detailed:
@@ -204,7 +266,7 @@ def draft(report, model, trace, changes="", progress=lambda _:None):
             action = "Revising" if attempt or changes else "Drafting"
             progress(Progress("synthesis", f"{action} the {origin.lower()} evidence summary"))
             with trace.span("summarizer",origin=origin,revision=attempt):
-                summary=summarize(group,report.question,model,correction)
+                summary=summarize(group,report.question,model,correction,report.scope)
             progress(Progress("critique", f"Checking citations and claims in the {origin.lower()} report"))
             with trace.span("critic",origin=origin,revision=attempt):
                 issues=critique(group,summary,model,report.question,report.scope)
@@ -234,9 +296,11 @@ def run(question, scope, mode, recent, cap, additional_web_search, model, trace,
         progress:Callable[[Progress], None]=lambda _:None, *, query_plan=None):
     validate_screening_question(question,scope)
     validate_scope_terms(scope)
-    if mode not in {"Synthetic","Public","Both"} or not 1<=cap<=100:
+    if mode not in {"Synthetic","Public","PubMedOnly","Both","BothPubMed"} or not 1<=cap<=100:
         raise Failure("Invalid source selection or record limit.")
-    report=Report(question=question,scope=scope,date=date.today().isoformat(),provider=model.provider,model=model.model)
+    searched_on=date.today()
+    explicit_window=requested_publication_window(question,searched_on) if mode!="Synthetic" else None
+    report=Report(question=question,scope=scope,date=searched_on.isoformat(),provider=model.provider,model=model.model)
     incomplete=[]
     model_unavailable=False
 
@@ -273,49 +337,56 @@ def run(question, scope, mode, recent, cap, additional_web_search, model, trace,
                 incomplete.append(f"{source.name}: processed {idx-1} of {len(source.records)} records before the failure.")
                 model_unavailable=isinstance(exc,ModelUnavailable)
                 break
-    if mode in {"Synthetic","Both"}:
+    if mode in {"Synthetic","Both","BothPubMed"}:
         progress(Progress("retrieval","Ranking local abstracts"))
         process(capture("Local RAG",lambda:synthetic(question,scope,trace)),"Synthetic")
-    if mode in {"Public","Both"} and not model_unavailable:
+    if mode!="Synthetic" and not model_unavailable:
         report.public_limit=cap
-        pubmed_limit=max(1,cap*7//10)
-        web_reserve=max(1,cap//10) if cap>=3 else 0
-        if web_reserve:
-            pubmed_limit=min(pubmed_limit,cap-web_reserve-1)
+        report.public_recent=recent
+        period=explicit_window or recent
+        report.public_window=search_dates(period,searched_on)
+        pubmed_only=mode in {"PubMedOnly","BothPubMed"}
+        pubmed_limit=cap
+        web_reserve=0
+        if not pubmed_only:
+            pubmed_limit=max(1,cap*7//10)
+            web_reserve=max(1,cap//10) if cap>=3 else 0
+            if web_reserve:
+                pubmed_limit=min(pubmed_limit,cap-web_reserve-1)
         progress(Progress("retrieval","Searching PubMed and fetching abstracts"))
         with trace.span("retrieval.pubmed"):
             if query_plan is not None:
                 trace.emit("retrieval.query_plan","applied")
-            source=capture("PubMed",lambda:pubmed(scope,recent,pubmed_limit,trace,query_plan))
+            source=capture("PubMed",lambda:pubmed(scope,period,pubmed_limit,trace,query_plan))
+        if pubmed_only:
+            source.note+=" PubMed was the only public source selected."
         process(source,"Public")
         known=list(source.records)
         remaining=cap-report.public_candidates_checked
         enough,description=evidence_status()
         source.note+=f" Screening: {description}"
-        if not model_unavailable and remaining>0 and not enough:
+        if not pubmed_only and not model_unavailable and remaining>0 and not enough:
             europe_limit=max(1,remaining-web_reserve)
             progress(Progress("retrieval","Searching Europe PMC for additional literature"))
             with trace.span("retrieval.europe_pmc"):
-                europe=capture("Europe PMC",lambda:europe_pmc(scope,recent,europe_limit,trace,known,query_plan))
+                europe=capture("Europe PMC",lambda:europe_pmc(scope,period,europe_limit,trace,known,query_plan))
             europe.note=f"PubMed evidence was limited: {description} "+europe.note
             process(europe,"Public")
             known.extend(europe.records)
             enough,description=evidence_status()
             europe.note+=f" Combined literature screening: {description}"
         remaining=cap-report.public_candidates_checked
-        if not model_unavailable and remaining>0 and (not enough or additional_web_search):
+        if not pubmed_only and not model_unavailable and remaining>0 and (not enough or additional_web_search):
             progress(Progress("retrieval","Searching Tavily and checking publisher pages"))
             reason=(f"Literature evidence was limited: {description}" if not enough
                     else "Additional web search enabled.")
             with trace.span("retrieval.web"):
                 web=capture("Tavily",lambda:web_search(scope,trace,known,reason,min(remaining,10)))
-            if recent and web.records:
-                # Publisher records expose publication year only. The boundary year
-                # cannot establish an exact rolling five-year window.
-                start,end=search_dates(recent)
+            if period and web.records:
+                start,end=report.public_window
                 before=len(web.records)
-                web.records=[r for r in web.records if r.year and start.year<r.year<=end.year]
-                web.note+=f" Year-only recent filter omitted {before-len(web.records)} undated or out-of-window candidates (including boundary year)."
+                web.records=[r for r in web.records if publication_in_window(r,start,end)]
+                web.note+=f" Publication filter omitted {before-len(web.records)} out-of-window or insufficiently dated candidates."
             process(web,"Public")
     if model_unavailable:
         report.problems=[*incomplete,"Further retrieval and synthesis were skipped after the model request failed."]
@@ -329,4 +400,3 @@ def run(question, scope, mode, recent, cap, additional_web_search, model, trace,
         report.problems.append(f"Report review incomplete. {exc}")
     report.problems.extend(incomplete)
     return report
-

@@ -1,6 +1,7 @@
 import os
 import hmac
 import json
+from collections import Counter
 from pathlib import Path
 from uuid import uuid4
 import requests
@@ -15,7 +16,7 @@ from screener.email_format import DECISIONS, ORIGINS, EmailContent
 from screener.providers import Model
 from screener.progress_ui import AgentProgress
 from screener.query_plan import PubMedPlan, suggest_pubmed_plan
-from screener.retrieval import pubmed_query
+from screener.retrieval import pubmed_query, requested_publication_window
 from screener.screening_job import ScreeningJob
 from screener.settings import configured, is_local_request, operator_code, save
 from screener.workflow import Report, draft, question_route, validate_scope_terms, validate_screening_question
@@ -307,25 +308,29 @@ def builder():
             st.caption("The selected cloud provider receives the question and supporting evidence.")
         st.divider()
         with st.container(horizontal=True,vertical_alignment="center",gap="small"):
-            additional_web_search=st.toggle("Web search",key="additional_web_search")
+            additional_web_search=st.toggle("Web search",key="additional_web_search",
+                                            disabled=st.session_state.get("pubmed_only",False))
             with st.popover("?",type="tertiary",help="About web search",key="web_search_info"):
                 st.write("When eligible abstracts have too little information about the outcome, search Europe PMC and then Tavily within the shared limit. Turn on Web search to include Tavily even when there is enough evidence.")
 
     question=st.text_input("Research question",key="research_question",max_chars=1200,
                            placeholder="Which synthetic studies qualify under the screening rules?")
     inferred_mode,inferred_recent=question_route(question)
-    source_labels={"Auto":"Automatic","Synthetic":"Local dataset","Public":"PubMed","Both":"Both sources"}
+    source_labels={"Auto":"Automatic","Synthetic":"Local dataset","Public":"Public literature","Both":"Both sources"}
     filters=st.container(border=True,key="search_filters")
     filters.subheader("Search filters")
-    source_col,date_col=filters.columns([1.45,1])
+    source_col,limit_col=filters.columns([1.45,1])
     source=source_col.radio("Sources",list(source_labels),horizontal=True,format_func=source_labels.__getitem__,
                             key="search_sources")
     mode=inferred_mode if source=="Auto" else source
-    window=date_col.selectbox("PubMed publication window",["Automatic","From 2015","Last five years"],
-                              disabled=mode=="Synthetic",key="pubmed_window")
-    cap=date_col.slider("Maximum public records",1,100,50,disabled=mode=="Synthetic",key="pubmed_cap",
-                       help="Shared by PubMed, Europe PMC, and Tavily. The local dataset is screened separately.")
-    recent=mode!="Synthetic" and (inferred_recent if window=="Automatic" else window=="Last five years")
+    pubmed_only=limit_col.toggle("PubMed only",key="pubmed_only",
+                                help="Use PubMed for public results. With Automatic or Both sources, also search the local dataset.")
+    if pubmed_only:
+        mode={"Auto":"BothPubMed","Both":"BothPubMed","Public":"PubMedOnly","Synthetic":"Synthetic"}[source]
+    mode_labels={**source_labels,"PubMedOnly":"PubMed only","BothPubMed":"Local dataset and PubMed"}
+    cap=limit_col.slider("Maximum public records",1,100,50,disabled=mode=="Synthetic",key="pubmed_cap",
+                       help="In PubMed-only mode the entire limit goes to PubMed. Otherwise it is shared across public sources.")
+    recent=mode!="Synthetic" and inferred_recent
     scope=DEFAULT
     scope_panel=filters.container(key="scope_control")
     with scope_panel.container(key="scope_switch",horizontal=True,vertical_alignment="center",gap="small"):
@@ -345,23 +350,30 @@ def builder():
         else:
             st.info("Specify the population, intervention, and outcome to resolve the scope before searching.")
     question_ready=False
+    window=None
     if ready and question.strip():
         try:
             validate_screening_question(question,scope)
             validate_scope_terms(scope)
+            if mode!="Synthetic":
+                window=requested_publication_window(question)
         except Failure as exc:
             st.info(str(exc))
         else:
             question_ready=True
-            if source=="Auto":
-                st.caption("Searching "+source_labels[mode]+(" · Last five years" if recent else ""))
+            if mode!="Synthetic":
+                date_label=(f"{window[0]:%d %b %Y} to {window[1]:%d %b %Y}" if window else
+                            "Last five years" if recent else "From 2015")
+                st.caption(f"Searching {mode_labels[mode]} · {date_label}")
+            elif source=="Auto":
+                st.caption("Searching "+source_labels[mode])
     if notice:=st.session_state.pop("screening_notice",None):
         level,message=notice
         (st.error if level=="error" else st.info)(message)
     job=st.session_state.get("screening_job")
     query_plan,plan_ready=None,True
     if mode!="Synthetic":
-        query_plan,plan_ready=pubmed_suggestion(question,scope,recent,provider,model_name,
+        query_plan,plan_ready=pubmed_suggestion(question,scope,window or recent,provider,model_name,
                                                enabled=bool(question_ready and model_name and not job))
     else:
         st.session_state.pop("pubmed_suggestion",None)
@@ -373,55 +385,80 @@ def builder():
         screening_progress(job)
 
 
+RULE_LABELS={"human":"human participants","randomized":"randomized design","population":"population",
+             "treatment":"intervention","outcome":"outcome","total":"sample size","year":"publication year"}
+DECISION_SECTIONS={
+    "Include":("Included studies","These were human randomized trials published from 2015 onward, with more than 50 participants and a matching population, intervention, and outcome."),
+    "Exclude":("Excluded studies","These studies clearly failed at least one eligibility rule."),
+    "Needs review":("Studies needing review","A required detail was missing or unclear, and no definite exclusion applied."),
+    "Screening incomplete":("Incomplete screening","The screening step could not verify these decisions."),
+}
+
+
 def show_evidence(report):
     origins=list(report.summaries)
     for tab,origin in zip(st.tabs(origins),origins):
         with tab:
             rows=[d for d in report.rows if d.record.origin==origin]
-            if origin=="Public" and (budget_note:=getattr(report,"public_budget_note",None)):
-                st.caption(budget_note)
-            for s in report.sources:
-                if (s.name=="Local RAG")==(origin=="Synthetic"):
-                    st.caption(s.name+" · "+s.status+" · "+s.note)
+            with st.expander("Candidate checks"):
+                if origin=="Public" and (budget_note:=report.public_budget_note):
+                    st.caption(budget_note)
+                for source in report.sources:
+                    if (source.name=="Local RAG")==(origin=="Synthetic"):
+                        st.caption(source.name+" · "+source.status+" · "+source.note)
             summary=report.summaries[origin]
-            if summary.claims:
-                records_by_id={row.record.id:row.record for row in rows}
-                for c in summary.claims:
-                    record=records_by_id.get(c.record_id)
-                    source=f" · {record.via}" if record else ""
-                    st.text(f"{c.statement} [{c.record_id}{source}]")
-            elif not report.available(origin):
-                st.warning("Source unavailable.")
-            elif not rows:
-                st.info("No records were available to screen.")
-            elif any(d.verdict=="Include" for d in rows):
-                st.warning("Studies passed screening. A cited summary is unavailable.")
-            else:
-                excluded=sum(d.verdict=="Exclude" for d in rows)
-                unresolved=sum(d.verdict=="Needs review" for d in rows)
-                st.info(f"{report.no_summary(origin)} {excluded} excluded, {unresolved} need review.")
-            options=["Include","Exclude","Needs review"]
-            if any(row.verdict=="Screening incomplete" for row in rows):
-                options.append("Screening incomplete")
-            chosen=st.multiselect("Show decisions",options,default=options,key="filters_"+origin)
-            table=[item for item in report.evidence_table(origin) if item["Decision"] in chosen and item["Decision"]!="Exclude"]
-            if table:
-                st.dataframe(table,hide_index=True,width="stretch",column_config={
-                    "Citation":st.column_config.TextColumn("Source locator")})
-            for d in rows:
-                if d.verdict not in chosen or d.verdict=="Exclude":
+            takeaway,ids=report.overall_takeaway(origin)
+            st.subheader("Overall summary")
+            st.text(takeaway+(f" [{', '.join(ids)}]" if ids else ""))
+            if origin=="Public":
+                st.markdown(f"**{report.public_search_date_note}**")
+            evidence=report.evidence_table(origin)
+            for verdict,(heading,description) in DECISION_SECTIONS.items():
+                group=[row for row in rows if row.verdict==verdict]
+                if verdict=="Screening incomplete" and not group:
                     continue
-                r=d.record
-                with st.expander(f"{d.verdict}  ·  {r.id}  ·  {r.title}"):
-                    st.caption(f"{r.via} | {r.year or 'Year unreported'} | Reported total: {d.total or 'Unreported'}")
+                st.subheader(heading)
+                if not group:
+                    st.write("No studies in this group.")
+                    continue
+                st.write(description)
+                if verdict in {"Exclude","Needs review"}:
+                    state="fail" if verdict=="Exclude" else "unknown"
+                    counts=Counter(RULE_LABELS.get(key,key) for row in group for key,fact in row.facts.items()
+                                   if fact.state==state)
+                    if counts:
+                        label="Rules failed" if verdict=="Exclude" else "Details to verify"
+                        st.caption(label+" · "+", ".join(f"{rule} ({count})" for rule,count in counts.most_common()))
+                citation=st.column_config.LinkColumn("Source",display_text="Open source") if origin=="Public" else None
+                label=f"Show {len(group)} {'study' if len(group)==1 else 'studies'}"
+                with st.expander(label):
+                    if verdict=="Exclude":
+                        st.dataframe(report.exclusions(origin),hide_index=True,width="stretch",column_config={
+                            "Year":None,"Citation":citation},
+                            column_order=("ID","Study","Publication date","Failed rule","Source excerpt","Citation"))
+                        continue
+                    st.dataframe([item for item in evidence if item["Decision"]==verdict],hide_index=True,width="stretch",
+                                 column_config={"Year":None,"Citation":citation})
+                    records={row.record.id:row for row in group}
+                    selected=st.selectbox("Study details",list(records),index=None,key=f"study_{origin}_{verdict}",
+                                          format_func=lambda rid, group=records: f"{rid} · {group[rid].record.title}")
+                    if selected is None:
+                        continue
+                    d=records[selected]
+                    r=d.record
+                    if verdict!="Include":
+                        for fact in d.facts.values():
+                            if fact.state=="unknown" and fact.reason:
+                                st.text(fact.reason)
+                    st.caption(f"{r.via} | Published {r.publication_label} | Reported total: {d.total or 'Unreported'}")
                     if r.origin=="Public":
                         st.link_button("Open source record",r.url)
+                    for claim in summary.claims:
+                        if claim.record_id==selected:
+                            st.text(claim.statement)
                     st.dataframe([{"Rule":key,"Result":f.state,"Reason":f.reason,"Source excerpt":f.quote}
                                   for key,f in d.facts.items()],hide_index=True,width="stretch")
                     st.text(r.abstract or "Abstract unavailable.")
-            if "Exclude" in chosen and (excluded:=report.exclusions(origin)):
-                st.subheader("Excluded studies")
-                st.dataframe(excluded,hide_index=True,width="stretch")
 
 
 def email_content_editor(report, review_id, saved):
@@ -470,7 +507,10 @@ def display(run_id,row):
     for col,label in zip(metrics,labels):
         col.metric(label,sum(d.verdict==label for d in report.rows),border=True)
     if report.problems:
-        st.error("Approval blocked. "+" ".join(report.problems))
+        st.error("Email approval is blocked.")
+        with st.expander("Critic feedback and screening issues"):
+            for issue in report.problems:
+                st.text(issue.strip())
     show_evidence(report)
     if report.history:
         with st.expander("Critic revision history"):
@@ -583,4 +623,3 @@ else:
                     reset()
         else:
             builder()
-

@@ -76,9 +76,12 @@ def render_email(report, content=None):
         records = {row.record.id:row.record for row in origin_rows}
         html.append(section(f"{origin} evidence"))
         if content.summary:
-            html.append('<h3 style="font-size:16px;margin:12px 0 8px">Summary</h3>')
-            if not summary.claims:
-                html.append(paragraph(escape(report.no_summary(origin))))
+            overall,ids=report.overall_takeaway(origin)
+            html.append('<h3 style="font-size:16px;margin:12px 0 8px">Overall summary</h3>')
+            references = ", ".join(citation(records[rid]) for rid in ids if rid in records)
+            html.append(paragraph(escape(overall)+(f"<br><strong>Sources</strong> · {references}" if references else "")))
+            if summary.claims:
+                html.append('<h3 style="font-size:16px;margin:12px 0 8px">Individual study findings</h3>')
             for claim in summary.claims:
                 record = records.get(claim.record_id)
                 source = citation(record) if record else escape(claim.record_id)
@@ -110,8 +113,10 @@ def render_email(report, content=None):
             html.append("</ul></div>")
         if "Exclude" in content.decisions and (excluded := report.exclusions(origin)):
             html.append('<h3 style="font-size:16px;margin:12px 0 8px">Excluded studies</h3>')
-            html.append(table(("ID","Study","Failed rule"), [
-                (citation(records[item["ID"]]),escape(item["Study"]),escape(item["Failed rule"])) for item in excluded]))
+            html.append(table(("ID","Study","Year","Failed rule"), [
+                (citation(records[item["ID"]]),escape(item["Study"]),escape(item["Year"]),
+                 escape(item["Failed rule"])+f'<br>“{escape(item["Source excerpt"])}”' if item["Source excerpt"]
+                 else escape(item["Failed rule"])) for item in excluded]))
     if report.problems:
         html.append(section("Unresolved issues"))
         html.extend(paragraph(escape(issue)) for issue in report.problems)

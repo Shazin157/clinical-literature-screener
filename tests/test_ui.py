@@ -36,11 +36,13 @@ def test_exact_report_and_approval_ui(tmp_path, monkeypatch):
     assert next(button for button in app.button if button.label=="Start screening").proto.disabled
     assert any("Enter a clinical trial question" in notice.value for notice in app.info)
     app.text_input(key="research_question").set_value("Which synthetic studies qualify under the screening rules?").run()
-    assert app.selectbox(key="pubmed_window").proto.disabled
+    assert all(widget.key!="pubmed_window" for widget in app.selectbox)
     assert app.slider(key="pubmed_cap").proto.disabled and not app.sidebar.slider
     assert app.slider(key="pubmed_cap").label=="Maximum public records"
     app.radio(key="search_sources").set_value("Public").run()
-    app.selectbox(key="pubmed_window").set_value("Last five years")
+    app.text_input(key="research_question").set_value(
+        "Which recent PubMed trials investigate metformin and stroke?").run()
+    assert any("Last five years" in item.value for item in app.caption)
     app.slider(key="pubmed_cap").set_value(18)
     scope_menu=next(section for section in app.expander if section.label=="Research scope")
     assert not scope_menu.toggle
@@ -249,5 +251,3 @@ def test_settings_require_operator_code_and_persist_masked_key(tmp_path,monkeypa
     assert settings.configured("LOCAL_DATASET")=="" and app.button(key="clear_LOCAL_DATASET").proto.disabled
     next(button for button in app.button if button.label=="Restore bundled dataset").click().run()
     assert any(c.value=="✅ Active dataset · 8 records" for c in app.caption)
-
-

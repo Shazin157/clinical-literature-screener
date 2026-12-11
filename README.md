@@ -25,6 +25,11 @@ Open **Settings → Local dataset** to upload or replace the active JSON, remove
 
 Set **Maximum public records** in **Search filters**. The default of 50 is shared across PubMed, Europe PMC, and Tavily. The local synthetic dataset is screened separately. During screening, **Stop screening** prevents further retrieval and model calls once the current call returns or times out. A stopped run has no email review.
 
+
+Turn on **PubMed only** to give PubMed the full public record limit and skip Europe PMC and Tavily. With the toggle on, **Automatic** and **Both sources** search the local dataset and PubMed. **Public literature** searches PubMed alone, and **Local dataset** uses only the dataset.
+
+Public searches default to 1 January 2015 through the search date. Wording such as “recent,” “between 2018 and 2022,” or “in the last three years” sets the publication window. The 2015 eligibility cutoff still applies. Reports display the exact window and the publication dates supplied by each source. Expand **Candidate checks** to review coverage and expand each decision section to see its evidence table.
+
 Ask a clinical trial question. For topics outside the assessment’s metformin and cardiovascular scope, enter the population, intervention, and outcome under **Research scope**. PubMed and Europe PMC use population, intervention, and outcome search terms. A search for type 2 diabetes also accepts the broader term “diabetes” to retrieve abstracts that omit the subtype. The Eligibility Agent checks the exact population against the cited text.
 
 For a public search, **Suggest PubMed query** uses the selected model to propose editable terms. Keep one concept per **Research scope** field and use `|` for alternatives in the editor. Select **Use this query for PubMed** to use the displayed query. Europe PMC retains the same alternative groups when it runs as a fallback. A changed question or scope clears the editor.
@@ -82,3 +87,5 @@ Use **Settings** in the Streamlit sidebar for Gemini, Groq, PubMed, and Tavily. 
 The verification command writes cited reports in `runtime/reports` and trace metadata in `runtime/traces`. Approval, rejection, and duplicate prevention can be checked with the mock transport in the test suite. The live Gmail send requires your OAuth consent and explicit approval of a specific report. [Evaluation and walkthrough](docs/EVALUATION.md)
 
 To See the logs of the agents.you can use Opik and After connecting Opik, use `.\.venv\Scripts\python.exe -m screener.export_traces RUN_ID [RUN_ID ...]` to replay the stages and original timings of saved local runs. The command reads the spans back from Opik and writes the redacted exports to `runtime/opik`.
+
+OpenAI Codex assisted with implementation, tests, and documentation.

@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+from datetime import date
 from threading import Event
 from types import SimpleNamespace
+from xml.etree.ElementTree import fromstring
 
 import pytest
 import requests
@@ -55,6 +57,95 @@ def test_pubmed_queries_for_rcts_and_prunes_nonmatching_metadata(trace,monkeypat
     assert result.status=="partial"
     assert [row.id for row in result.records]==["PMID1","PMID4"]
     assert "Pre-screened 2" in result.note
+
+
+def test_publication_dates_use_reported_precision_and_preserve_legacy_years():
+    article=fromstring("""<PubmedArticle><MedlineCitation><PMID>123</PMID><Article>
+        <Journal><JournalIssue><PubDate><Year>2024</Year><Month>May</Month></PubDate></JournalIssue></Journal>
+        <ArticleTitle>Example trial</ArticleTitle>
+        <ArticleDate DateType="Electronic"><Year>2024</Year><Month>04</Month><Day>09</Day></ArticleDate>
+        </Article></MedlineCitation></PubmedArticle>""")
+    assert retrieval.parse_article(article).publication_label=="2024-04-09"
+    article.find("MedlineCitation/Article").remove(article.find(".//ArticleDate"))
+    assert retrieval.parse_article(article).publication_label=="2024-05"
+    assert retrieval.publication_date("2024/02/29")=="2024-02-29"
+    assert retrieval.publication_date("2024")=="2024"
+    record=Record(id="PMID123",origin="Public",via="PubMed",title="Saved report",year=2024,
+                  abstract="",url="https://pubmed.ncbi.nlm.nih.gov/123/")
+    assert record.publication_label=="2024"
+
+
+def test_public_window_label_uses_saved_dates():
+    window=(date(2021,12,11),date(2026,12,11))
+    saved=Report(question="Which recent PubMed trials qualify?",scope=DEFAULT,date="2026-12-11",
+                 provider="mock",model="mock",sources=[Source(name="PubMed",status="complete",
+                 note='Query ("2021/12/11"[dp] : "2026/12/11"[dp]).')])
+    assert saved.public_search_date_note=="Search date 11 Dec 2026 · Recent (last five years) 11 Dec 2021 to 11 Dec 2026, inclusive"
+    saved.sources[0].publication_window=window
+    saved.sources[0].note="Other coverage details."
+    assert saved.public_search_date_note.endswith("11 Dec 2021 to 11 Dec 2026, inclusive")
+    saved.sources[0].publication_window=(date(2015,1,1),window[1])
+    assert "Publication window 01 Jan 2015" in saved.public_search_date_note
+
+
+@pytest.mark.parametrize(("wording","expected"),[
+    ("Which trials used metformin?",None),
+    ("Which trials enrolled in 2020 participants?",None),
+    ("Which trials were published between 2017 and 2020?",(date(2017,1,1),date(2020,12,31))),
+    ("Which trials were published in 2022?",(date(2022,1,1),date(2022,12,31))),
+    ("Which trials were published after 2020 and before 2024?",(date(2021,1,1),date(2023,12,31))),
+    ("Which trials were published before 2020?",(date(1900,1,1),date(2019,12,31))),
+    ("Which trials were published since 2019-12-11?",(date(2019,12,11),date(2026,12,11))),
+    ("Which trials were published in the past 3 years?",(date(2023,12,11),date(2026,12,11))),
+])
+def test_explicit_publication_window(wording,expected):
+    assert retrieval.requested_publication_window(wording,date(2026,12,11))==expected
+
+
+def test_explicit_window_reaches_pubmed_and_europe_pmc(trace,monkeypatch):
+    window=(date(2017,1,1),date(2020,12,31))
+    seen=[]
+
+    def request(_,label,method,url,*,params):
+        response=SimpleNamespace(json=lambda:{"esearchresult":{"idlist":[],"count":"0"}})
+        if label=="pubmed.search":
+            assert '("2017/01/01"[dp] : "2020/12/31"[dp])' in params["term"]
+        else:
+            assert "FIRST_PDATE:[2017-01-01 TO 2020-12-31]" in params["query"]
+            response=SimpleNamespace(json=lambda:{"hitCount":0,"resultList":{"result":[]}})
+        seen.append(label)
+        return response
+
+    monkeypatch.setattr(retrieval,"request",request)
+    monkeypatch.setattr(workflow,"web_search",lambda *_:Source(name="Tavily",status="empty",note=""))
+    report=workflow.run("Which PubMed trials of metformin reported cardiovascular outcomes from 2017 to 2020?",
+                        DEFAULT,"Public",False,50,False,MockModel(),trace)
+    assert seen==["pubmed.search","europe_pmc.search"]
+    assert report.public_window==window
+    assert date.today().strftime("%d %b %Y") in report.public_search_date_note
+    assert "01 Jan 2017 to 31 Dec 2020" in report.public_search_date_note
+
+
+@pytest.mark.parametrize("status",["empty","unavailable"])
+@pytest.mark.parametrize("mode",["PubMedOnly","BothPubMed"])
+def test_pubmed_only_uses_full_limit_and_never_falls_back(trace,monkeypatch,status,mode):
+    def pubmed(scope,period,limit,trace,plan):
+        assert limit==50
+        return Source(name="PubMed",status=status,note="Mock PubMed result.")
+
+    def unexpected(*args):
+        pytest.fail("PubMed-only screening called another source")
+
+    monkeypatch.setattr(workflow,"pubmed",pubmed)
+    for name in ("europe_pmc","web_search"):
+        monkeypatch.setattr(workflow,name,unexpected)
+    local=Source(name="Local RAG",status="empty",note="Mock local result.")
+    monkeypatch.setattr(workflow,"synthetic",(lambda *_:local) if mode=="BothPubMed" else unexpected)
+    report=workflow.run("What do PubMed trials report about metformin and cardiovascular outcomes?",
+                        DEFAULT,mode,False,50,True,MockModel(),trace)
+    assert report.public_limit==50
+    expected=[("Local RAG","empty")] if mode=="BothPubMed" else []
+    assert [(source.name,source.status) for source in report.sources]==[*expected,("PubMed",status)]
 
 
 def test_custom_pubmed_query_uses_concepts_and_screening_alias():
@@ -339,6 +430,41 @@ def test_fixture_rules(trace):
     assert validate_summary(rows, forged)
 
 
+@pytest.mark.parametrize("question",[
+    "What do the eligible synthetic trials report about metformin and cardiovascular outcomes?",
+    "Which synthetic studies qualify under the screening rules?",
+])
+def test_assignment_synthetic_examples_without_model_calls(trace,question):
+    mode,recent=workflow.question_route(question)
+    report=workflow.run(question,DEFAULT,mode,recent,50,False,MockModel(),trace)
+    assert report.cleared
+    assert {row.record.id:row.verdict for row in report.rows}=={
+        "SYN001":"Include","SYN002":"Include","SYN003":"Needs review","SYN004":"Exclude",
+        "SYN005":"Exclude","SYN006":"Exclude","SYN007":"Exclude","SYN008":"Include"}
+    summary=report.summaries["Synthetic"]
+    assert "mixed cardiovascular findings" in summary.overall
+    assert "no confidence intervals or p-values" in summary.overall
+    correct_counts={"SYN001":"12 of 120", "SYN002":"24 of 160", "SYN008":"6 of 80"}
+    comparator_counts={"SYN001":"20 of 120", "SYN002":"16 of 160", "SYN008":"7 of 80"}
+    for claim in summary.claims:
+        assert f"{correct_counts[claim.record_id]} in the metformin group" in claim.statement
+        assert f"{comparator_counts[claim.record_id]} in the placebo group" in claim.statement
+    if question.startswith("Which"):
+        assert "3 included, 4 excluded, 1 needs review" in report.overall_takeaway("Synthetic")[0]
+    assert all(row["Source excerpt"] for row in report.exclusions("Synthetic"))
+
+
+def test_post_trial_record_linkage_is_outside_randomized_trial_scope():
+    record=Record(id="PMID38772405",origin="Public",via="PubMed",year=2024,
+                  title="Post-trial monitoring of a randomised controlled trial (UKPDS 91)",
+                  abstract="An extended follow-up of these participants was done by linking them to their routinely collected data.",
+                  types="Randomized Controlled Trial",url="https://pubmed.ncbi.nlm.nih.gov/38772405/")
+    decision=screen(record,DEFAULT,MockModel())
+    assert decision.verdict=="Exclude"
+    assert "post-trial record-linkage" in decision.facts["randomized"].reason
+    assert decision.facts["randomized"].quote==record.abstract
+
+
 @pytest.mark.parametrize("recover",[True,False])
 def test_backoff(trace, monkeypatch, recover):
     attempts=[]
@@ -539,6 +665,47 @@ def test_weak_draft_stops_after_one_revision(trace, monkeypatch):
     assert updates[0].agent=="retrieval"
     assert [event.completed for event in updates if event.agent=="eligibility"][-1]==8
     assert [event.agent for event in updates[-4:]]==["synthesis","critique","synthesis","critique"]
+
+
+def test_overall_summary_is_cited_reviewed_and_hidden_when_blocked(trace):
+    from screener.agents import summarize
+    from screener.email_format import render_email
+
+    records=[r for r in synthetic("metformin",DEFAULT,trace).records if r.id in {"SYN001","SYN002"}]
+    rows=[screen(r,DEFAULT,MockModel()) for r in records]
+    assert len(rows)==2 and all(row.verdict=="Include" for row in rows)
+
+    class SynthesisModel:
+        def ask(self,role,prompt,evidence,schema):
+            if role=="Summarizer":
+                claims=[{"record_id":rid,"statement":"The trial compared outcomes.","sentence_ids":[1]}
+                        for rid in evidence["passages"]]
+                return schema.model_validate({"claims":claims})
+            if role=="Overall summarizer":
+                assert len(evidence["findings"])==2
+                return schema.model_validate({"statement":"The trials reported mixed findings."})
+            assert role=="Critic"
+            assert evidence["overall"]=="The trials reported mixed findings."
+            return schema.model_validate({"issues":[]})
+
+    question="What cardiovascular outcomes did metformin trials report?"
+    model=SynthesisModel()
+    summary=summarize(rows,question,model)
+    assert set(summary.record_ids)=={"SYN001","SYN002"}
+    assert critique(rows,summary,model,question,DEFAULT)==[]
+    missing=summary.model_copy(update={"overall":None})
+    assert critique(rows,missing,model,question,DEFAULT)[0].record_id=="Overall summary"
+    report=Report(question=question,scope=DEFAULT,date="2026-12-10",provider="test",model="mock",
+                  rows=rows,summaries={"Synthetic":summary})
+    for output in (report.plain(),render_email(report)):
+        assert "Overall summary" in output
+        assert "The trials reported mixed findings." in output and "SYN001" in output and "SYN002" in output
+    report.problems=["An unresolved critique."]
+    assert "The trials reported mixed findings." not in report.plain()
+    assert "The trials reported mixed findings." not in render_email(report)
+    takeaway, ids = report.overall_takeaway("Synthetic")
+    assert "1 trial reported fewer events and 1 trial reported more events" in takeaway
+    assert set(ids)=={"SYN001","SYN002"}
 
 
 def review(ledger, run="run"):
@@ -778,4 +945,3 @@ def test_direct_local_request_differs_from_shared_link(monkeypatch):
     assert not is_local_request({**local,"Origin":"https://example.trycloudflare.com"})
     monkeypatch.setenv("SCREENER_SHARED","1")
     assert not is_local_request(local)
-

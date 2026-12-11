@@ -4,7 +4,7 @@ import os
 import re
 import time
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -41,6 +41,11 @@ class Record(BaseModel):
     url: str
     doi: str = ""
     types: str = ""
+    publication_date: str | None = None
+
+    @property
+    def publication_label(self):
+        return self.publication_date or (str(self.year) if self.year else "Unreported")
 
     def source(self):
         return "\n".join([self.title, str(self.year or ""), self.types, self.abstract])
@@ -52,6 +57,8 @@ class Source(BaseModel):
     note: str
     records: list[Record] = Field(default_factory=list)
     candidates_checked: int | None = Field(default=None, ge=0)
+    publication_window: tuple[date, date] | None = None
+    searched_on: date | None = None
 
     @property
     def candidate_count(self):
@@ -244,4 +251,3 @@ def request(trace, label, method, url, *, timeout=20, **kwargs):
             trace.wait(wait)
         except requests.RequestException:
             raise RequestFailure(f"{label}: invalid network request.") from None
-

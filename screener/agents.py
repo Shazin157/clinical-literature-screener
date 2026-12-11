@@ -67,6 +67,11 @@ class Claim(BaseModel):
 
 class Summary(BaseModel):
     claims: list[Claim] = Field(max_length=40)
+    overall: str | None = Field(default=None, min_length=3, max_length=750)
+
+    @property
+    def record_ids(self):
+        return list(dict.fromkeys(claim.record_id for claim in self.claims))
 
 
 class IndexedClaim(BaseModel):
@@ -77,6 +82,11 @@ class IndexedClaim(BaseModel):
 
 class IndexedSummary(BaseModel):
     claims: list[IndexedClaim] = Field(max_length=40)
+    overall: str | None = Field(default=None, min_length=3, max_length=750)
+
+
+class OverallSynthesis(BaseModel):
+    statement: str = Field(min_length=3,max_length=750)
 
 
 class Issue(BaseModel):
@@ -173,6 +183,9 @@ def explicit_rules(r, scope):
         facts["randomized"]=fact("fail",r.types,"Publication type is outside eligible randomised trials.")
     elif re.search(r"systematic review|network meta-analysis|narrative review",r.title,re.I):
         facts["randomized"]=fact("fail",r.title,"Secondary research.")
+    if (r.origin=="Public" and re.search(r"\bpost[- ]trial (?:monitoring|follow[- ]up)\b",r.title,re.I)
+            and (excerpt:=passage(a,r"\b(?:an? )?extended follow[- ]up\b.*\b(?:linking|linked)\b"))):
+        facts["randomized"]=fact("fail",excerpt,"This publication reports post-trial record-linkage follow-up of an earlier randomised trial. The demonstration requires a randomised trial report.")
     if re.search(r"statistical analysis plan|trial protocol",r.title,re.I):
         facts["outcome"]=fact("fail",r.title,"Planned analyses rather than reported outcomes.")
     if re.search(r"\b(?:is|are) (?:also )?assessing whether\b",a,re.I) and not outcome_result_strength(r,scope):
@@ -182,7 +195,9 @@ def explicit_rules(r, scope):
     if scope==DEFAULT:
         test("population",r"adults.{0,55}type (?:2|II) diabetes","pass","Adults with type 2 diabetes.")
         test("treatment",r"(?:randomi[sz]ed (?:equally )?to|compared) metformin (?:\(.{1,25}\) )?(?:or|with|versus)","pass","Metformin evaluated against a comparator.")
-        test("treatment",r"events occurred with metformin and .{1,12} with placebo","pass","Metformin and placebo comparison reported.")
+        if (r.origin=="Synthetic" and re.search(r"randomized placebo-controlled trial enrolled \d+ adults",a,re.I)
+                and (comparison:=passage(a,r"\bevents occurred with metformin and .{1,12} with placebo\b"))):
+            facts["treatment"]=fact("pass",comparison,"Metformin and placebo comparison reported in the randomised trial.")
         test("outcome",r"(?:primary (?:outcome|endpoint)|composite outcome).*(stroke|cardiovascular death|myocardial infarction)","pass","Clinical cardiovascular endpoint reported.")
     assignment=passage(a,r"\brandomly assigned adults\b.{0,220}\b(?:receive|to)\b")
     if assignment:
@@ -227,11 +242,13 @@ EXTRACT = ("Extract criteria for the specified comparison only. Human, random as
            "For a type 2 diabetes question, generic diabetes is unknown. A mixed cohort qualifies only for a matching "
            "subgroup if relevant outcomes are separately reported. "
            "Cite an endpoint measured or reported in this study. An independently reported secondary endpoint or "
-           "separately reported component of a composite may match. A relevant cardiovascular composite matches a broad "
-           "cardiovascular events scope. Claims in the introduction about what an intervention can improve do not establish "
+           "separately reported component of a composite may match. Individual events such as myocardial infarction or stroke "
+           "and relevant cardiovascular composites match a broad cardiovascular events scope. Judge each criterion independently. "
+           "Claims in the introduction about what an intervention can improve do not establish "
            "that this study measured it. A nonsignificant result still qualifies. "
            "The treatment must differ between comparison arms. Background therapy and subgroup labels alone do not qualify. "
-           "Newly diagnosed adults can match type 2 diabetes. A follow-up comparison can retain original randomisation when outcomes are reported by that original assignment. "
+           "Newly diagnosed adults can match type 2 diabetes. The primary trial report may evaluate outcomes by original assignment. "
+           "A standalone post-trial observational follow-up report is outside the demonstration's randomised-trial scope. "
            "For every pass/fail and known total, copy an exact substring of a source field as evidence. "
            "Use an empty quote only for absent details. Cite the abstract, rather than the title or index metadata, "
            "for an eligibility judgement. Index tags alone do not prove randomisation.")
@@ -241,8 +258,11 @@ def screen(r: Record, scope: Scope, model, feedback=""):
     facts,n=explicit_rules(r,scope)
     missing=[k for k in CHECKS if k not in facts]
     invalid=[]
-    if (missing and not any(v.state=="fail" for v in facts.values())) or feedback:
-        keys=[k for k in CHECKS if k!="year" and (k not in {"human","total"} or k not in facts)] if feedback else missing
+    if not any(v.state=="fail" for v in facts.values()) and (missing or feedback):
+        keys=[k for k in CHECKS if k!="year" and (k not in {"human","total"} or k not in facts)] if feedback and r.origin!="Synthetic" else missing
+    else:
+        keys=[]
+    if keys:
         if "treatment" in keys and background_treatment(r,scope):
             keys.remove("treatment")
         for attempt in range(2):
@@ -301,10 +321,24 @@ def screen(r: Record, scope: Scope, model, feedback=""):
     return Decision(record=r,total=n,facts=facts,verdict=verdict)
 
 
-def summarize(rows, question, model, correction=""):
+def summarize_overall(summary, question, model, correction=""):
+    return model.ask(
+        "Overall summarizer",
+        "Write a short plain-language takeaway comparing the findings from every supplied included study. "
+        "Explain whether findings agree, and mention any differences in outcomes or follow-up that affect comparison. "
+        "Use only the quoted evidence. Describe qualitative differences without numerical effect estimates, "
+        "pooled results, clinical recommendations, study IDs, or a heading. Return the paragraph as statement.",
+        {"question":question,"findings":[claim.model_dump() for claim in summary.claims],"revision":correction},
+        OverallSynthesis,
+    ).statement
+
+
+def summarize(rows, question, model, correction="", scope=None):
     included=[d.record for d in rows if d.verdict=="Include"]
     if not included:
         return Summary(claims=[])
+    if scope==DEFAULT and not correction and (verified:=assessment_summary(rows)):
+        return verified
     instructions=("Write short plain-language findings for every included study. State actual arm counts and denominators "
                   "when reported, the assigned intervention and comparator, endpoint, follow-up and uncertainty. "
                   "Describe the current study's results only. Lead with the overall effect when reported. "
@@ -319,7 +353,13 @@ def summarize(rows, question, model, correction=""):
     evidence = {rid: dict(enumerate(sentences, start=1)) for rid,sentences in passages.items()}
     result=model.ask("Summarizer", instructions+
                      " Cite numbered source sentences using integer indices (starting at 1). "
-                     "Select all sentences needed for arm denominators, outcomes, follow-up and uncertainty.",
+                     "Select all sentences needed for arm denominators, outcomes, follow-up and uncertainty. "
+                     "When two or more studies are provided, also fill overall with a short qualitative takeaway "
+                     "that answers the research question across all of them. Describe agreement or conflicting findings "
+                     "and any differences in endpoints, follow-up or populations that affect comparison. "
+                     "Use plain language. Do not calculate pooled results, reuse individual effect estimates, "
+                     "or claim a clinical recommendation. Leave citations and study IDs out of the overall text "
+                     "because the report will link each included study. With one study, set overall to null.",
                      {"question":question,"passages":evidence,"revision":correction},IndexedSummary)
     claims=[]
     for item in result.claims:
@@ -334,7 +374,10 @@ def summarize(rows, question, model, correction=""):
                     quotes.append(sentence)
                     missing-=numbers
         claims.append(Claim(record_id=item.record_id,statement=item.statement,quotes=quotes))
-    return Summary(claims=claims)
+    summary=Summary(claims=claims,overall=result.overall if len(included)>1 else None)
+    if not summary.overall and len(included)>1 and set(summary.record_ids)==set(passages):
+        summary.overall=summarize_overall(summary,question,model,correction)
+    return summary
 
 
 
@@ -379,6 +422,71 @@ def outcome_result_strength(record, scope):
                 return 2
             strength = 1
     return strength
+
+
+def assessment_summary(rows):
+    """Build a summary when the synthetic abstracts explicitly support both arms and the endpoint."""
+    rows=[row for row in rows if row.verdict=="Include"]
+    if not rows or any(row.record.origin!="Synthetic" for row in rows):
+        return None
+    words=("zero","one","two","three","four","five","six","seven","eight","nine","ten")
+    number=r"(?:\d[\d,]*|"+"|".join(words)+r")"
+    comparison=re.compile(
+        rf"(?:the composite outcome occurred in |events occurred in )?(?P<metformin>{number})"
+        rf"(?: of (?P<metformin_n>\d+))?(?: participants| events occurred)? (?:receiving|assigned|with) metformin"
+        rf" and (?P<placebo>{number})(?: of (?P<placebo_n>\d+))?(?: participants)?"
+        r" (?:receiving|assigned|with) placebo\.?",
+        re.I,
+    )
+    directions=[]
+    claims=[]
+    all_missing_uncertainty=True
+    for row in rows:
+        parts=re.split(r"(?<=[.!?])\s+|\n+",row.record.abstract)
+        outcome=row.facts.get("outcome")
+        if not outcome or outcome.state!="pass" or not row.total:
+            return None
+        result=next((match for previous,sentence in zip(parts,parts[1:])
+                     if previous==outcome.quote and (match:=comparison.fullmatch(sentence))),None)
+        if result is None:
+            return None
+        metformin,placebo=(words.index(value) if value in words else int(value.replace(",",""))
+                          for value in (result["metformin"].casefold(),result["placebo"].casefold()))
+        arm_quote=passage(row.record.abstract,r"randomi[sz]ed to metformin \(\d+ participants\) or placebo \(\d+ participants\)")
+        if arm_quote:
+            metformin_n,placebo_n=map(int,re.search(r"metformin \((\d+) participants\) or placebo \((\d+) participants\)",arm_quote,re.I).groups())
+        elif result["metformin_n"] and result["placebo_n"]:
+            metformin_n,placebo_n=int(result["metformin_n"]),int(result["placebo_n"])
+        else:
+            arm_quote=passage(row.record.abstract,r"\b\d+ randomi[sz]ed to each arm\b")
+            if not arm_quote:
+                return None
+            metformin_n=placebo_n=int(re.search(r"(\d+) randomi[sz]ed to each arm",arm_quote,re.I)[1])
+        if (not 0<=metformin<=metformin_n or not 0<=placebo<=placebo_n
+                or min(metformin_n,placebo_n)<=0 or metformin_n+placebo_n!=row.total
+                or (result["metformin_n"] and int(result["metformin_n"])!=metformin_n)
+                or (result["placebo_n"] and int(result["placebo_n"])!=placebo_n)):
+            return None
+        absence=passage(row.record.abstract,r"\bno confidence interval or p value\b")
+        all_missing_uncertainty=all_missing_uncertainty and bool(absence)
+        claims.append(Claim(record_id=row.record.id,
+                            statement=f"{outcome.quote} The study reported {metformin} of {metformin_n} in the metformin group versus {placebo} of {placebo_n} in the placebo group.",
+                            quotes=[quote for quote in (outcome.quote,result[0],arm_quote,absence) if quote]))
+        directions.append("fewer" if metformin<placebo else "more" if metformin>placebo else "the same number of")
+    if len(set(directions))==1:
+        subject="The included fictional trial" if len(rows)==1 else "The included fictional trials"
+        if directions[0]=="the same number of":
+            overall=f"{subject} reported the same number of events in both groups."
+        else:
+            overall=f"{subject} reported {directions[0]} events with metformin than with placebo."
+    else:
+        findings=[f"{count} {'trial' if count==1 else 'trials'} reported {direction} events"
+                  for direction in ("fewer","more","the same number of") if (count:=directions.count(direction))]
+        overall=("The fictional trials reported mixed cardiovascular findings. Compared with placebo, "
+                 +", ".join(findings[:-1])+" and "+findings[-1]+" with metformin. The reported counts are study-specific.")
+    if all_missing_uncertainty:
+        overall+=" The abstracts report no confidence intervals or p-values."
+    return Summary(claims=claims,overall=overall)
 
 
 def conflates_heart_failure_endpoint(statement, source):
@@ -446,12 +554,23 @@ def critique(rows, summary, model, question, scope):
     issues=validate_summary(rows,summary)
     if issues or not summary.claims:
         return issues
+    if scope==DEFAULT and summary==assessment_summary(rows):
+        return []
+    overall=summary.overall
+    if len(summary.record_ids)>1 and not overall:
+        return [Issue(target="summary",record_id="Overall summary",reason="Add a plain-language comparison of all included studies.")]
+    if overall and set(re.findall(r"\b\d+(?:\.\d+)?\b",overall))-numeric_tokens(
+            " ".join(quote for claim in summary.claims for quote in claim.quotes)):
+        return [Issue(target="summary",record_id="Overall summary",reason="Remove unsupported numbers from the overall summary.")]
     payload=[{"id":d.record.id,"study":d.record.source(),"decision":d.verdict,
               "treatment_evidence":d.facts.get("treatment").quote if "treatment" in d.facts else "",
               "reasons":[f.reason for f in d.facts.values() if f.state!="pass"]} for d in rows if d.verdict=="Include"]
     findings=model.ask("Critic",
        'Compare claims with sources for wrong counts, arms, endpoints, eligibility or unsupported causal conclusions. '
        'Default response: {"issues":[]}. Add an issue only for a concrete, material discrepancy. '
+       'Check the overall takeaway against every included study. Flag pooled estimates, exaggerated agreement, '
+       'or conclusions that overlook a conflicting study or compare different endpoints as though they were the same. '
+       'For an issue with the overall takeaway, use target summary, the supporting study ID, and an exact excerpt from the takeaway. '
        'An included study must compare assignment to the treatment in scope. A mention of the treatment as background care cannot satisfy this criterion. '
        'A narrower population still qualifies if it meets the scope. Additional risk factors or comorbidities do not make a matching population ineligible. '
        'A separately reported outcome qualifies even when it is also part of a composite. If the draft uses the composite estimate for a component, flag the summary rather than the eligibility. '
@@ -462,11 +581,15 @@ def critique(rows, summary, model, question, scope):
        'Missing uncertainty measures do not make a study ineligible. Never request that the summary invent them. '
        'Myocardial infarction and stroke qualify as cardiovascular outcomes.',
        {"question":question,"scope":scope.model_dump(),"rule":"human randomized trial, year >= 2015, explicitly reported total > 50, matching population/treatment/outcome",
-        "screening":payload,"claims":[{"record_id":c.record_id,"statement":c.statement} for c in summary.claims]},Critique).issues
+        "screening":payload,"claims":[{"record_id":c.record_id,"statement":c.statement} for c in summary.claims],
+        "overall":overall},Critique).issues
     source_by_id={row.record.id:row.record.source() for row in rows}
     claims_by_id={}
     for claim in summary.claims:
         claims_by_id.setdefault(claim.record_id,[]).append(claim.statement)
+    if overall:
+        for statements in claims_by_id.values():
+            statements.append(overall)
     return [
         Issue(target=item.target,record_id=item.record_id,reason=item.reason)
         for item in findings
@@ -477,4 +600,3 @@ def critique(rows, summary, model, question, scope):
             item.claim_excerpt in text for text in claims_by_id.get(item.record_id,[])
         ) and not supported_absence(item)))
     ]
-
